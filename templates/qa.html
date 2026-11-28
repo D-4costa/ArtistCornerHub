@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+
+{% block title %}Q&A - Artist Corner Hub{% endblock %}
+
+{% block content %}
+<section class="profile-container">
+
+    <h1>Questions &amp; Answers</h1>
+    <p class="profile-bio">
+        Ask a question to {{ profile.full_name or profile.username }}.
+        {% if is_owner %}This is your profile, so you can also answer the questions people leave here.{% endif %}
+    </p>
+
+    {% if not is_owner %}
+    <div class="form-container">
+        <form method="POST" action="{{ url_for('qa_ask', profile_id=profile.id) }}">
+            <div class="form-group">
+                <label for="question">Your question</label>
+                <textarea id="question" name="question" rows="3" required
+                    placeholder="Write your question for this artist..."></textarea>
+            </div>
+            <button type="submit" class="btn-primary">Post Question</button>
+        </form>
+    </div>
+    {% endif %}
+
+    <div class="profile-section">
+        <h2>Questions ({{ questions|length }})</h2>
+
+        {% if questions %}
+            {% for q in questions %}
+            <div class="portfolio-card">
+                <div class="portfolio-card-content">
+                    <p><strong>{{ q.asker }}</strong> asked:</p>
+                    <p>{{ q.question }}</p>
+
+                    {% if q.answer %}
+                        <p><strong>{{ profile.full_name or profile.username }} answered:</strong></p>
+                        <p>{{ q.answer }}</p>
+                    {% elif is_owner %}
+                        <form method="POST" action="{{ url_for('qa_answer', question_id=q.id) }}">
+                            <div class="form-group">
+                                <label for="answer-{{ q.id }}">Your answer</label>
+                                <textarea id="answer-{{ q.id }}" name="answer" rows="2" required
+                                    placeholder="Write your answer..."></textarea>
+                            </div>
+                            <button type="submit" class="btn-primary">Answer</button>
+                        </form>
+                    {% else %}
+                        <p><em>Waiting for the artist to answer.</em></p>
+                    {% endif %}
+                </div>
+            </div>
+            {% endfor %}
+        {% else %}
+            <p class="empty-portfolio">
+                No questions yet. {% if not is_owner %}Be the first to ask!{% endif %}
+            </p>
+        {% endif %}
+    </div>
+
+    <a href="{{ url_for('dashboard') }}" class="back-link">
+        Back to Dashboard
+    </a>
+
+</section>
+{% endblock %}

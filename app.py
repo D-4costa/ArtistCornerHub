@@ -630,6 +630,158 @@ def delete_artwork(artwork_id):
     flash("Artwork deleted successfully.", "success")
     return redirect(url_for("portfolio_page"))
 
+# Redirect to the logged-in user's own Q&A page
+@app.route("/qa")
+@login_required
+def qa_mine():
+    connection = get_db_connection()
+
+    try:
+        profile = connection.execute(
+            "SELECT id FROM artist_profiles WHERE user_id = ?",
+            (session["user_id"],)
+        ).fetchone()
+    finally:
+        connection.close()
+
+    if profile is None:
+        flash("Create your artist profile to use the Q&A section.", "error")
+        return redirect(url_for("create_profile_page"))
+
+    return redirect(url_for("qa_page", profile_id=profile["id"]))
+
+
+# Q&A page for an artist profile
+@app.route("/qa/<int:profile_id>")
+@login_required
+def qa_page(profile_id):
+    connection = get_db_connection()
+
+    try:
+        profile = connection.execute(
+            """
+            SELECT artist_profiles.*, users.username
+            FROM artist_profiles
+            JOIN users ON artist_profiles.user_id = users.id
+            WHERE artist_profiles.id = ?
+            """,
+            (profile_id,)
+        ).fetchone()
+
+        if profile is None:
+            flash("Artist profile not found.", "error")
+            return redirect(url_for("dashboard"))
+
+        questions = connection.execute(
+            """
+            SELECT questions.*, users.username AS asker
+            FROM questions
+            JOIN users ON questions.user_id = users.id
+            WHERE questions.profile_id = ?
+            ORDER BY questions.created_at DESC
+            """,
+            (profile_id,)
+        ).fetchall()
+    finally:
+        connection.close()
+
+    is_owner = profile["user_id"] == session["user_id"]
+
+    return render_template(
+        "qa.html",
+        profile=profile,
+        questions=questions,
+        is_owner=is_owner
+    )
+
+
+# Post a question to an artist profile
+@app.route("/qa/ask/<int:profile_id>", methods=["POST"])
+@login_required
+def qa_ask(profile_id):
+    question = request.form.get("question", "").strip()
+
+    if not question:
+        flash("Please write a question before submitting.", "error")
+        return redirect(url_for("qa_page", profile_id=profile_id))
+
+    connection = get_db_connection()
+
+    try:
+        profile = connection.execute(
+            "SELECT id FROM artist_profiles WHERE id = ?",
+            (profile_id,)
+        ).fetchone()
+
+        if profile is None:
+            flash("Artist profile not found.", "error")
+            return redirect(url_for("dashboard"))
+
+        connection.execute(
+            """
+            INSERT INTO questions (profile_id, user_id, question)
+            VALUES (?, ?, ?)
+            """,
+            (profile_id, session["user_id"], question)
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    flash("Your question has been posted.", "success")
+    return redirect(url_for("qa_page", profile_id=profile_id))
+
+
+# Artist answers a question on their own profile
+@app.route("/qa/answer/<int:question_id>", methods=["POST"])
+@login_required
+def qa_answer(question_id):
+    answer = request.form.get("answer", "").strip()
+
+    if not answer:
+        flash("Please write an answer before submitting.", "error")
+        return redirect(request.referrer or url_for("dashboard"))
+
+    connection = get_db_connection()
+
+    try:
+        question = connection.execute(
+            """
+            SELECT questions.*, artist_profiles.user_id AS artist_user_id
+            FROM questions
+            JOIN artist_profiles
+                ON questions.profile_id = artist_profiles.id
+            WHERE questions.id = ?
+            """,
+            (question_id,)
+        ).fetchone()
+
+        if question is None:
+            flash("Question not found.", "error")
+            return redirect(url_for("dashboard"))
+
+        if question["artist_user_id"] != session["user_id"]:
+            flash("Only the artist can answer questions on their profile.", "error")
+            return redirect(
+                url_for("qa_page", profile_id=question["profile_id"])
+            )
+
+        connection.execute(
+            """
+            UPDATE questions
+            SET answer = ?, answered_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (answer, question_id)
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    flash("Your answer has been posted.", "success")
+    return redirect(url_for("qa_page", profile_id=question["profile_id"]))
+
+
 # User logout
 @app.route("/logout")
 def logout():

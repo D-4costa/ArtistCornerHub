@@ -56,5 +56,17 @@ def init_db():
         )
     """)
 
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS questions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            profile_id INTEGER NOT NULL REFERENCES artist_profiles(id),
+            user_id INTEGER NOT NULL REFERENCES users(id),
+            question TEXT NOT NULL,
+            answer TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            answered_at TIMESTAMP
+        )
+    """)
+
     connection.commit()
     connection.close()
