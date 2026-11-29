@@ -57,6 +57,28 @@ def init_db():
     """)
 
     connection.execute("""
+        CREATE TABLE IF NOT EXISTS commission_requests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            artist_id INTEGER NOT NULL REFERENCES users(id),
+            client_name TEXT NOT NULL,
+            client_email TEXT NOT NULL,
+            title TEXT NOT NULL,
+            description TEXT NOT NULL,
+            budget NUMERIC,
+            status TEXT NOT NULL DEFAULT 'Pending'
+                CHECK (status IN (
+                    'Pending',
+                    'Accepted',
+                    'In Progress',
+                    'Completed',
+                    'Declined'
+                )),
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
+    connection.execute("""
         CREATE TABLE IF NOT EXISTS questions (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             profile_id INTEGER NOT NULL REFERENCES artist_profiles(id),
@@ -66,6 +88,16 @@ def init_db():
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             answered_at TIMESTAMP
         )
+    """)
+
+    connection.execute("""
+        CREATE INDEX IF NOT EXISTS idx_commission_requests_artist_id
+        ON commission_requests(artist_id)
+    """)
+
+    connection.execute("""
+        CREATE INDEX IF NOT EXISTS idx_commission_requests_status
+        ON commission_requests(status)
     """)
 
     connection.commit()
