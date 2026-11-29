@@ -1,17 +1,45 @@
 
+import os
+import re
+import secrets
 import sqlite3
+import uuid
+from decimal import Decimal, InvalidOperation
 from flask import (
-    Flask, jsonify, render_template, request,
+    Flask, abort, jsonify, render_template, request,
     redirect, url_for, flash, session
 )
 from werkzeug.security import generate_password_hash, check_password_hash
+from werkzeug.utils import secure_filename
 from functools import wraps
 
 from database import init_db, get_db_connection
 
-import os
-import uuid
-from werkzeug.utils import secure_filename
+
+import utils.transport
+import utils.session
+COMMISSION_STATUSES = (
+    "Pending",
+    "Accepted",
+    "In Progress",
+    "Completed",
+    "Declined"
+)
+
+COMMISSION_TEXT_LIMITS = {
+    "client_name": 120,
+    "client_email": 254,
+    "title": 200,
+    "description": 5000
+}
+
+COMMISSION_EMAIL_PATTERN = re.compile(
+    r"(?=.{1,254}\Z)(?=.{1,64}@)"
+    r"[A-Za-z0-9!$&'*+/=?^_`{|}~-]+"
+    r"(?:\.[A-Za-z0-9!$&'*+/=?^_`{|}~-]+)*@"
+    r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+"
+    r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+)
 
 
 app = Flask(__name__)
@@ -23,9 +51,18 @@ UPLOAD_FOLDER = os.path.join(
 
 ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "gif", "webp"}
 
+app.config["UPLOAD_FOLDER"] = UPLOAD_FOLDER
 app.config["MAX_CONTENT_LENGTH"] = 5 * 1024 * 1024
 
-app.secret_key = "artist-corner-hub-dev-key"
+app.secret_key = os.environ.get("FLASK_SECRET_KEY")
+if not app.secret_key:
+    app.secret_key = secrets.token_urlsafe(32)
+    app.logger.warning(
+        "FLASK_SECRET_KEY is unset; using a temporary key. "
+        "Sessions will not persist across restarts or workers."
+    )
+elif len(app.secret_key) < 32 or not app.secret_key.strip():
+    raise RuntimeError("FLASK_SECRET_KEY must contain at least 32 characters.")
 
 
 # Check whether a user is logged in
@@ -131,8 +168,226 @@ def login():
 def dashboard():
     return render_template(
         "dashboard.html",
-        username=session["username"]
+        username=session["username"],
+        csrf_token=get_csrf_token()
     )
+
+
+def get_csrf_token():
+    token = session.get("_csrf_token")
+    if not token:
+        token = secrets.token_urlsafe(32)
+        session["_csrf_token"] = token
+    return token
+
+
+@app.route("/artists/<int:profile_id>")
+def public_artist_profile(profile_id):
+    connection = get_db_connection()
+
+    try:
+        profile = connection.execute(
+            """
+            SELECT id, full_name, biography, skills, interests, profile_image
+            FROM artist_profiles
+            WHERE id = ?
+            """,
+            (profile_id,)
+        ).fetchone()
+    finally:
+        connection.close()
+
+    if profile is None:
+        abort(404)
+
+    return render_template("public_artist_profile.html", profile=profile)
+
+
+def get_commission_request_data():
+    if request.is_json:
+        submitted = request.get_json(silent=True)
+        if not isinstance(submitted, dict):
+            return None
+        return submitted
+
+    return request.form
+
+
+def validate_commission_request_data(submitted):
+    values = {}
+
+    for field, max_length in COMMISSION_TEXT_LIMITS.items():
+        value = submitted.get(field, "")
+
+        if not isinstance(value, str):
+            return None, f"{field} must be a string."
+
+        value = value.strip()
+        if not value:
+            return None, f"{field} is required."
+
+        if len(value) > max_length:
+            return None, f"{field} must be at most {max_length} characters."
+
+        values[field] = value
+
+    values["client_email"] = values["client_email"].lower()
+    if not COMMISSION_EMAIL_PATTERN.fullmatch(values["client_email"]):
+        return None, "client_email must be a valid email address."
+
+    budget = submitted.get("budget")
+    if budget is None or budget == "":
+        values["budget"] = None
+    else:
+        if isinstance(budget, bool) or not isinstance(budget, (str, int, float)):
+            return None, "budget must be a non-negative number."
+
+        try:
+            parsed_budget = Decimal(str(budget).strip())
+        except InvalidOperation:
+            return None, "budget must be a non-negative number."
+
+        if not parsed_budget.is_finite() or parsed_budget < 0:
+            return None, "budget must be a non-negative number."
+
+        values["budget"] = float(parsed_budget)
+        if values["budget"] == float("inf"):
+            return None, "budget is too large."
+
+    return values, None
+
+
+@app.route(
+    "/artists/<int:profile_id>/commission-requests",
+    methods=["POST"]
+)
+def create_commission_request(profile_id):
+    submitted = get_commission_request_data()
+    if submitted is None:
+        return jsonify({
+            "error": "The request body must be a JSON object or form data."
+        }), 400
+
+    values, error = validate_commission_request_data(submitted)
+    if error:
+        return jsonify({"error": error}), 400
+
+    connection = get_db_connection()
+
+    try:
+        profile = connection.execute(
+            "SELECT user_id FROM artist_profiles WHERE id = ?",
+            (profile_id,)
+        ).fetchone()
+
+        if profile is None:
+            return jsonify({"error": "Artist profile not found."}), 404
+
+        connection.execute(
+            """
+            INSERT INTO commission_requests (
+                artist_id, client_name, client_email, title,
+                description, budget
+            )
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                profile["user_id"],
+                values["client_name"],
+                values["client_email"],
+                values["title"],
+                values["description"],
+                values["budget"]
+            )
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    return jsonify({
+        "message": "Commission request submitted successfully."
+    }), 201
+
+
+@app.route("/commission-requests")
+@login_required
+def commission_requests():
+    connection = get_db_connection()
+
+    try:
+        requests_for_artist = connection.execute(
+            """
+            SELECT * FROM commission_requests
+            WHERE artist_id = ?
+            ORDER BY created_at DESC, id DESC
+            """,
+            (session["user_id"],)
+        ).fetchall()
+    finally:
+        connection.close()
+
+    return jsonify({
+        "requests": [dict(commission_request) for commission_request in requests_for_artist]
+    })
+
+
+@app.route(
+    "/commission-requests/<int:request_id>/status",
+    methods=["POST", "PATCH"]
+)
+@login_required
+def update_commission_request_status(request_id):
+    csrf_token = session.get("_csrf_token")
+    submitted_csrf_token = request.headers.get("X-CSRF-Token", "")
+    if (
+        not csrf_token
+        or not submitted_csrf_token
+        or not secrets.compare_digest(csrf_token, submitted_csrf_token)
+    ):
+        return jsonify({"error": "A valid CSRF token is required."}), 403
+
+    submitted = get_commission_request_data()
+    if submitted is None:
+        return jsonify({
+            "error": "The request body must be a JSON object or form data."
+        }), 400
+
+    status = submitted.get("status")
+    if not isinstance(status, str) or status.strip() not in COMMISSION_STATUSES:
+        return jsonify({
+            "error": "status must be one of the permitted commission statuses."
+        }), 400
+    status = status.strip()
+
+    connection = get_db_connection()
+
+    try:
+        cursor = connection.execute(
+            """
+            UPDATE commission_requests
+            SET status = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND artist_id = ?
+            """,
+            (status, request_id, session["user_id"])
+        )
+
+        if cursor.rowcount == 0:
+            connection.rollback()
+            return jsonify({"error": "Commission request not found."}), 404
+
+        connection.commit()
+
+        commission_request = connection.execute(
+            """
+            SELECT * FROM commission_requests
+            WHERE id = ? AND artist_id = ?
+            """,
+            (request_id, session["user_id"])
+        ).fetchone()
+    finally:
+        connection.close()
+
+    return jsonify({"request": dict(commission_request)})
 
 
 # View the artist profile page
