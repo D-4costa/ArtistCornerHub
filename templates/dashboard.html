@@ -64,20 +64,277 @@
             </a>
         </article>
 
-        <!-- Commission Requests -->
-        <article class="dashboard-card">
-            <h2>Commission Requests</h2>
-
-            <p>
-                Keep track of inquiries from potential clients
-                and manage your commission opportunities.
-            </p>
-
-            <span class="coming-soon">Coming soon</span>
-        </article>
-
     </div>
 
+    <section class="dashboard-section commission-requests" aria-labelledby="commission-requests-title">
+        <div class="commission-requests-header">
+            <div>
+                <h2 id="commission-requests-title">Commission Requests</h2>
+                <p>Review client inquiries and update the status of each request.</p>
+            </div>
+            <button type="button" class="button secondary" id="refresh-commission-requests">
+                Refresh
+            </button>
+        </div>
+
+        <p id="commission-requests-message" class="commission-requests-message" role="status" aria-live="polite">
+            Loading commission requests...
+        </p>
+        <div id="commission-requests-list" class="commission-requests-list"></div>
+    </section>
+
 </section>
+
+<script>
+    const requestsUrl = {{ url_for('commission_requests') | tojson }};
+    const csrfToken = {{ csrf_token | tojson }};
+    const requestsList = document.getElementById("commission-requests-list");
+    const requestsMessage = document.getElementById("commission-requests-message");
+    const refreshRequestsButton = document.getElementById("refresh-commission-requests");
+    let commissionRequests = [];
+
+    const actionLabels = {
+        Accepted: "Accept",
+        Declined: "Decline",
+        "In Progress": "Mark In Progress",
+        Completed: "Mark Completed"
+    };
+
+    const availableActions = {
+        Pending: ["Accepted", "Declined"],
+        Accepted: ["In Progress", "Declined"],
+        "In Progress": ["Completed"]
+    };
+
+    function setRequestsMessage(message, state) {
+        requestsMessage.textContent = message;
+        requestsMessage.className = "commission-requests-message";
+        if (state) {
+            requestsMessage.classList.add(`is-${state}`);
+        }
+        requestsMessage.hidden = !message;
+    }
+
+    function createTextElement(tagName, className, text) {
+        const element = document.createElement(tagName);
+        element.className = className;
+        element.textContent = text;
+        return element;
+    }
+
+    function formatSubmissionDate(value) {
+        const date = new Date(`${value.replace(" ", "T")}Z`);
+        if (Number.isNaN(date.getTime())) {
+            return value;
+        }
+
+        return new Intl.DateTimeFormat(undefined, {
+            dateStyle: "medium",
+            timeStyle: "short"
+        }).format(date);
+    }
+
+    function formatBudget(value) {
+        if (value === null || value === "") {
+            return "Not specified";
+        }
+
+        const amount = Number(value);
+        return Number.isFinite(amount)
+            ? amount.toLocaleString(undefined, { maximumFractionDigits: 2 })
+            : "Not specified";
+    }
+
+    async function readJsonResponse(response) {
+        let payload;
+        try {
+            payload = await response.json();
+        } catch {
+            throw new Error("The server returned an unexpected response. Please try again.");
+        }
+
+        if (!response.ok) {
+            throw new Error(payload.error || "The request could not be completed.");
+        }
+        return payload;
+    }
+
+    function addDetail(details, label, content) {
+        details.append(
+            createTextElement("dt", "commission-request-label", label),
+            content
+        );
+    }
+
+    function renderCommissionRequest(commissionRequest) {
+        const card = document.createElement("article");
+        card.className = "commission-request-card";
+
+        const heading = document.createElement("div");
+        heading.className = "commission-request-heading";
+        heading.appendChild(
+            createTextElement("h3", "commission-request-title", commissionRequest.title)
+        );
+
+        const statusClass = {
+            Pending: "pending",
+            Accepted: "accepted",
+            "In Progress": "in-progress",
+            Completed: "completed",
+            Declined: "declined"
+        }[commissionRequest.status] || "unknown";
+        const status = createTextElement(
+            "span",
+            `commission-request-status status-${statusClass}`,
+            commissionRequest.status
+        );
+        heading.appendChild(status);
+        card.appendChild(heading);
+
+        const details = document.createElement("dl");
+        details.className = "commission-request-details";
+        addDetail(
+            details,
+            "Client",
+            createTextElement("dd", "commission-request-value", commissionRequest.client_name)
+        );
+
+        const emailValue = document.createElement("dd");
+        emailValue.className = "commission-request-value";
+        const emailLink = createTextElement("a", "commission-request-email", commissionRequest.client_email);
+        const emailParts = commissionRequest.client_email.split("@");
+        if (emailParts.length === 2) {
+            emailLink.href = `mailto:${encodeURIComponent(emailParts[0])}@${encodeURIComponent(emailParts[1])}`;
+        }
+        emailValue.appendChild(emailLink);
+        addDetail(details, "Email", emailValue);
+
+        addDetail(
+            details,
+            "Budget",
+            createTextElement("dd", "commission-request-value", formatBudget(commissionRequest.budget))
+        );
+        addDetail(
+            details,
+            "Submitted",
+            createTextElement("dd", "commission-request-value", formatSubmissionDate(commissionRequest.created_at))
+        );
+        card.appendChild(details);
+
+        const description = document.createElement("div");
+        description.className = "commission-request-description";
+        description.append(
+            createTextElement("h4", "commission-request-label", "Description"),
+            createTextElement("p", "commission-request-value", commissionRequest.description)
+        );
+        card.appendChild(description);
+
+        const actions = document.createElement("div");
+        actions.className = "commission-request-actions";
+        const actionStatuses = availableActions[commissionRequest.status] || [];
+
+        actionStatuses.forEach((nextStatus) => {
+            const button = createTextElement(
+                "button",
+                `button commission-request-action${nextStatus === "Declined" ? " action-decline" : ""}`,
+                actionLabels[nextStatus]
+            );
+            button.type = "button";
+            button.setAttribute("aria-label", `${actionLabels[nextStatus]}: ${commissionRequest.title}`);
+            button.addEventListener("click", () => updateCommissionRequestStatus(
+                commissionRequest,
+                nextStatus,
+                actions.querySelectorAll("button")
+            ));
+            actions.appendChild(button);
+        });
+
+        if (actionStatuses.length > 0) {
+            card.appendChild(actions);
+        } else {
+            card.appendChild(
+                createTextElement("p", "commission-request-final", "No further status actions available.")
+            );
+        }
+
+        return card;
+    }
+
+    function renderCommissionRequests() {
+        requestsList.replaceChildren();
+        commissionRequests.forEach((commissionRequest) => {
+            requestsList.appendChild(renderCommissionRequest(commissionRequest));
+        });
+    }
+
+    async function loadCommissionRequests() {
+        refreshRequestsButton.disabled = true;
+        setRequestsMessage("Loading commission requests...", "loading");
+
+        try {
+            const response = await fetch(requestsUrl, {
+                headers: { Accept: "application/json" }
+            });
+            const payload = await readJsonResponse(response);
+            if (!Array.isArray(payload.requests)) {
+                throw new Error("The server returned an invalid commission request list.");
+            }
+
+            commissionRequests = payload.requests;
+            renderCommissionRequests();
+            setRequestsMessage(
+                commissionRequests.length === 0 ? "No commission requests yet." : "",
+                commissionRequests.length === 0 ? "empty" : ""
+            );
+        } catch (error) {
+            requestsList.replaceChildren();
+            setRequestsMessage(error.message, "error");
+        } finally {
+            refreshRequestsButton.disabled = false;
+        }
+    }
+
+    async function updateCommissionRequestStatus(commissionRequest, status, buttons) {
+        buttons.forEach((button) => {
+            button.disabled = true;
+        });
+        setRequestsMessage("Updating request status...", "loading");
+
+        try {
+            const response = await fetch(
+                `/commission-requests/${encodeURIComponent(commissionRequest.id)}/status`,
+                {
+                    method: "PATCH",
+                    headers: {
+                        Accept: "application/json",
+                        "Content-Type": "application/json",
+                        "X-CSRF-Token": csrfToken
+                    },
+                    body: JSON.stringify({ status })
+                }
+            );
+            const payload = await readJsonResponse(response);
+            const index = commissionRequests.findIndex(
+                (item) => item.id === payload.request.id
+            );
+            if (index === -1) {
+                throw new Error("The updated request was not found in the current list.");
+            }
+
+            commissionRequests[index] = payload.request;
+            renderCommissionRequests();
+            setRequestsMessage("Request status updated.", "success");
+        } catch (error) {
+            setRequestsMessage(error.message, "error");
+        } finally {
+            buttons.forEach((button) => {
+                button.disabled = false;
+            });
+        }
+    }
+
+    refreshRequestsButton.addEventListener("click", loadCommissionRequests);
+    loadCommissionRequests();
+</script>
 
 {% endblock %}
