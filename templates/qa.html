@@ -31,11 +31,20 @@
             {% for q in questions %}
             <div class="portfolio-card">
                 <div class="portfolio-card-content">
-                    <p><strong>{{ q.asker }}</strong> asked:</p>
+                    <p>
+                        <strong>{{ q.asker }}</strong> asked
+                        {% if q.created_at %}<small>on {{ q.created_at[:10] }}</small>{% endif %}:
+                        {% if q.answer %}
+                            <span class="badge">Answered</span>
+                        {% else %}
+                            <span class="badge">Pending</span>
+                        {% endif %}
+                    </p>
                     <p>{{ q.question }}</p>
 
                     {% if q.answer %}
-                        <p><strong>{{ profile.full_name or profile.username }} answered:</strong></p>
+                        <p><strong>{{ profile.full_name or profile.username }} answered
+                            {% if q.answered_at %}<small>on {{ q.answered_at[:10] }}</small>{% endif %}:</strong></p>
                         <p>{{ q.answer }}</p>
                     {% elif is_owner %}
                         <form method="POST" action="{{ url_for('qa_answer', question_id=q.id) }}">
